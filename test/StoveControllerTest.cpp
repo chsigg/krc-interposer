@@ -17,6 +17,20 @@ TEST_CASE("StoveController Logic") {
 
   StoveController controller(actuator_mock.get(), config);
 
+  SUBCASE("Passthrough before throttle and after release") {
+    When(Method(ArduinoFake(), millis)).AlwaysReturn(0);
+    controller.update();
+    Verify(Method(actuator_mock, write).Using(0.0f)).Once();
+
+    controller.setThrottle({.position = 0.0f, .boost = 0});
+    controller.update();
+    Verify(Method(actuator_mock, write).Using(config.min)).Once();
+
+    controller.release();
+    controller.update();
+    Verify(Method(actuator_mock, write).Using(0.0f)).Twice();
+  }
+
   SUBCASE("Minimum output clamping") {
     // Request a value below the threshold (or even 0)
     When(Method(ArduinoFake(), millis)).AlwaysReturn(0);
@@ -96,7 +110,7 @@ TEST_CASE("StoveController Logic") {
   }
 
   SUBCASE("Boost cancellation") {
-    const float value = 0.5f * config.max;
+    const float value = 0.95f * config.max;
 
     // 1. Get to boost state first
     StoveThrottle boost_throttle{.position = 1.0f, .boost = 1};
@@ -112,14 +126,19 @@ TEST_CASE("StoveController Logic") {
     controller.update();
     Verify(Method(actuator_mock, write).Using(config.max)).Once();
 
-    // 2. Cancel boost
-    StoveThrottle zero_throttle{.position = 0.5f, .boost = 0};
+    // 2. Cancel boost: hold dip for kDeboostHoldMs so PIC slew can reach it
+    StoveThrottle lower_throttle{.position = 0.95f, .boost = 0};
     When(Method(ArduinoFake(), millis)).AlwaysReturn(12002);
-    controller.setThrottle(zero_throttle);
+    controller.setThrottle(lower_throttle);
     controller.update();
+    Verify(Method(actuator_mock, write).Using(config.max - 0.1f)).Once();
 
-    // Logic: throttle.boost (0) < current_boost_ (1).
-    // writes deboost_value = min(value, config.max - 0.1)
-    Verify(Method(actuator_mock, write).Using(std::min(value, config.max - 0.1f))).Once();
+    When(Method(ArduinoFake(), millis)).AlwaysReturn(12202);
+    controller.update();
+    Verify(Method(actuator_mock, write).Using(config.max - 0.1f)).Twice();
+
+    When(Method(ArduinoFake(), millis)).AlwaysReturn(12302);
+    controller.update();
+    Verify(Method(actuator_mock, write).Using(value)).Once();
   }
 }

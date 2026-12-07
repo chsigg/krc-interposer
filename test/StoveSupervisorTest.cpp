@@ -51,6 +51,7 @@ TEST_CASE("StoveSupervisor Logic") {
   When(Method(dial_mock, isBoil)).AlwaysReturn(false);
   Fake(Method(dial_mock, update));
   Fake(Method(controller_mock, setThrottle));
+  Fake(Method(controller_mock, release));
   Fake(Method(controller_mock, update));
   Fake(Method(beeper_mock, beep));
   Fake(Method(beeper_mock, update));
@@ -63,6 +64,19 @@ TEST_CASE("StoveSupervisor Logic") {
   When(Method(analyzer_mock, getValue)).AlwaysReturn(0.0f);
 
   SUBCASE("SCANNING behavior") {
+    SUBCASE("Releases stove control while scanning") {
+      supervisor.update();
+      Verify(Method(controller_mock, release)).Once();
+    }
+
+    SUBCASE("Ignores connection while dial is off") {
+      When(Method(dial_mock, isOff)).AlwaysReturn(true);
+      When(Method(analyzer_mock, connected)).AlwaysReturn(true);
+      supervisor.update();
+      Verify(Method(beeper_mock, beep)).Never();
+      Verify(Method(controller_mock, release)).Once();
+    }
+
     SUBCASE("Transition SCANNING -> CONNECTED") {
       When(Method(analyzer_mock, connected)).AlwaysReturn(true);
       supervisor.update(); // transition happens here
@@ -147,6 +161,25 @@ TEST_CASE("StoveSupervisor Logic") {
       controller_mock.ClearInvocationHistory();
       supervisor.update(); // first run of DISCONNECTED state
       Verify(Method(controller_mock, setThrottle).Matching([&](const StoveThrottle &t) { return t.position == throttle_config.min && t.boost == 0; })).AtLeast(1);
+    }
+
+    SUBCASE("Stays ACTIVE and keeps the target while dial is off") {
+      When(Method(dial_mock, getPosition)).AlwaysReturn(0.5f);
+      supervisor.update(); // target set from the dial
+
+      When(Method(dial_mock, isOff)).AlwaysReturn(true);
+      When(Method(dial_mock, getPosition)).AlwaysReturn(0.0f);
+
+      beeper_mock.ClearInvocationHistory();
+      controller_mock.ClearInvocationHistory();
+      thermal_controller_mock.ClearInvocationHistory();
+
+      supervisor.update();
+      Verify(Method(beeper_mock, beep)).Never();
+      Verify(Method(controller_mock, release)).Never();
+      Verify(Method(thermal_controller_mock, setTargetTemp)).Never();
+      Verify(Method(thermal_controller_mock, update)).Once();
+      Verify(Method(controller_mock, setThrottle)).Once();
     }
   }
 }

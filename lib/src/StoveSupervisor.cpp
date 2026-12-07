@@ -22,9 +22,12 @@ void StoveSupervisor::update() {
   beeper_.update();
   stove_controller_.update();
 
+  // Keep the last target while the dial is at Off: a slip through Off
+  // (under the 5 s shutdown) resumes control at the same target.
   if (float dial_target_temp =
           lerp(stove_config_.min_temp_c, stove_config_.max_temp_c,
                dial_.getPosition());
+      !dial_.isOff() &&
       std::fabs(dial_target_temp - dial_target_temp_) > 1.0f) {
     thermal_controller_.setTargetTemp(dial_target_temp);
     dial_target_temp_ = dial_target_temp;
@@ -35,7 +38,8 @@ void StoveSupervisor::update() {
 
   switch (state_) {
   case State::SCANNING:
-    if (analyzer_.connected()) {
+    stove_controller_.release();
+    if (!dial_.isOff() && analyzer_.connected()) {
       return transitionTo(State::CONNECTED);
     }
     break;
@@ -93,6 +97,8 @@ void StoveSupervisor::transitionTo(State new_state) {
 
   switch (state_) {
   case State::SCANNING:
+    beeper_.beep(Beeper::Signal::NONE);
+    stove_controller_.release();
     break;
   case State::CONNECTED:
     beeper_.beep(Beeper::Signal::CONNECTED);
