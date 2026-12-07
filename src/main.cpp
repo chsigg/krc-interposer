@@ -18,8 +18,8 @@
 
 void delayUs(uint32_t us) { delayMicroseconds(us); }
 
-constexpr int kUartTxPin = D0;
-constexpr int kUartRxPin = D1;
+constexpr int kUartTxPin = D1;
+constexpr int kUartRxPin = D0;
 constexpr int kBuzzerPPin = A2;
 constexpr int kBuzzerNPin = A3;
 
@@ -70,8 +70,11 @@ StoveSupervisor supervisor(dial, controller, thermal_controller, beeper,
 void setup() {
   uart.begin();
 
-  for (int pin : {D4, D5, D6, D7, D8, D9, D10}) {
+  for (int pin : {D4, D5, D6, D7, D8}) {
     pinMode(pin, INPUT_PULLDOWN);
+  }
+  for (int pin : {D9, D10}) {
+    nrf_gpio_cfg_default(g_ADigitalPinMap[pin]);
   }
 
   analogWriteResolution(ADC_RESOLUTION);
@@ -134,6 +137,7 @@ static void shutdown() {
   thermometer.end();
   telemetry.update();
   telemetry.end();
+  uart.sendPassthrough();
   uart.end();
 
   Serial.flush();
