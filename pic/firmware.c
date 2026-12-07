@@ -29,6 +29,9 @@
 #pragma config CP = OFF         // Disable code memory protection
 #pragma config LVP = ON         // Enable low voltage programming
 #pragma config BOREN = ON       // Enable Brown-out Reset for hardware safety
+#pragma config BORV = LO        // 1.9V brown-out threshold
+#pragma config LPBOREN = OFF    // Disable low-power BOR
+#pragma config DACAUTOEN = OFF  // Manual DAC buffer range selection
 
 #define _XTAL_FREQ 31000 // 31 kHz CPU Clock
 
@@ -37,7 +40,7 @@
 #define PASSTHROUGH_BYTE 0x00
 #define OFF_THRESHOLD 5
 #define MIN_OVERRIDE_VAL 25
-#define WAKEUP_THRESHOLD 230
+#define WAKEUP_THRESHOLD 222
 
 #define MIN(a, b) (((a) < (b)) ? (a) : (b))
 #define MAX(a, b) (((a) > (b)) ? (a) : (b))
@@ -84,7 +87,7 @@ void send_telemetry(void) {
 void update_actuator(uint8_t output_val) {
   // TODO: adjust output_val based on ref range.
   DAC1DATL = output_val;
-  DAC1CONbits.OE1 = output_val >= OFF_THRESHOLD;
+  DAC1CONbits.OE0 = output_val >= OFF_THRESHOLD;
   DAC1CONbits.REFRNG = output_val >= 128;
 }
 
@@ -100,15 +103,17 @@ uint8_t get_target_val(void) {
 
 void init_hardware(void) {
   // 1. Pin Configuration
-  ANSELAbits = (ANSELAbits_t){.ANSELA2 = 1, .ANSELA4 = 1};
-  LATA = 0x00;
+  ANSELAbits = (ANSELAbits_t){.ANSELA0 = 1, .ANSELA4 = 1};
+  LATAbits = (LATAbits_t){.LATA2 = 1, .LATA5 = 1};
   WPUA = 0x00;
-  TRISAbits = (TRISAbits_t){.TRISA0 = 1, .TRISA2 = 1, .TRISA4 = 1, .TRISA5 = 1};
-  ODCONAbits = (ODCONAbits_t){.ODCA1 = 1};  // Open-drain mode.
-  INLVLAbits = (INLVLAbits_t){.INLVLA3 = 1}; // MCLR (RA3) ST, RX (RA0) and others TTL
+  TRISAbits =
+      (TRISAbits_t){.TRISA0 = 1, .TRISA1 = 1, .TRISA4 = 1, .TRISA5 = 1};
+  ODCONA = 0x00;
+  INLVLAbits = (INLVLAbits_t){.INLVLA3 = 1}; // MCLR (RA3) ST, RX (RA1) and others TTL
 
-  RX1PPS = 0x00;
-  RA1PPS = 0x13;
+  RX1PPS = 0x01;
+  RA2PPS = 0x13;
+  RA1PPS = 0x00;
   RA0PPS = 0x00;
 
   // 2. Peripheral Engine Enables
@@ -134,10 +139,27 @@ void init_hardware(void) {
                           .ACTMD = 1,
                           .SCANMD = 1,
                           .CRCMD = 1};
-  PMD1bits = (PMD1bits_t){.TMR1MD = 1, .TMR2MD = 1};
-  PMD2bits = (PMD2bits_t){
-      .CLC1MD = 1, .CLC2MD = 1, .CLC3MD = 1, .PWM2MD = 1, .NCO1MD = 1};
-  PMD3bits = (PMD3bits_t){.CM1MD = 1, .CM2MD = 1, .FVRMD = 1};
+  PMD1bits = (PMD1bits_t){.TMR1MD = 1,
+                          .TMR2MD = 1,
+                          .TMR3MD = 1,
+                          .TMR4MD = 1,
+                          .CCP1MD = 1,
+                          .CCP2MD = 1,
+                          .PWM1MD = 1};
+  PMD2bits = (PMD2bits_t){.CLC1MD = 1,
+                          .CLC2MD = 1,
+                          .CLC3MD = 1,
+                          .CWG1MD = 1,
+                          .PWM2MD = 1,
+                          .NCO1MD = 1};
+  PMD3bits = (PMD3bits_t){.CLC4MD = 1,
+                          .UART2MD = 1,
+                          .MSSP1MD = 1,
+                          .MSSP2MD = 1,
+                          .CM1MD = 1,
+                          .CM2MD = 1,
+                          .FVRMD = 1};
+  PMD4bits = (PMD4bits_t){.DAC2MD = 1, .OPA1MD = 1, .ZCDMD = 1};
 }
 
 uint8_t read_adc(void) {
