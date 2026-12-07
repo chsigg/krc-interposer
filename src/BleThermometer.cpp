@@ -78,22 +78,38 @@ void BleThermometer::begin() {
   // Scan continuously (100% duty cycle): 160*0.625ms = 100ms
   Bluefruit.Scanner.setInterval(160, 160);
   Bluefruit.Scanner.useActiveScan(true);
-  Bluefruit.Scanner.restartOnDisconnect(true);
-  Bluefruit.Scanner.start(0);
+  Bluefruit.Scanner.restartOnDisconnect(false);
 
   blue_led_.begin();
-  blue_blinker_.blink(Blinker::Signal::REPEAT);
+  blue_blinker_.blink(Blinker::Signal::NONE);
 }
 
 void BleThermometer::end() {
+  enabled_ = false;
   Bluefruit.Scanner.restartOnDisconnect(false);
   Bluefruit.Scanner.stop();
   Bluefruit.disconnect(service_.connHandle());
   blue_blinker_.blink(Blinker::Signal::NONE);
 }
 
-void BleThermometer::update() {
+void BleThermometer::update(bool enabled) {
   blue_blinker_.update();
+
+  if (enabled_ != enabled) {
+    enabled_ = enabled;
+    if (enabled_) {
+      Bluefruit.Scanner.start(0);
+      blue_blinker_.blink(Blinker::Signal::REPEAT);
+    } else {
+      // Don't look for a lid while the dial is at Off, but keep an existing
+      // connection: a slip through Off resumes control at once, and the
+      // 5-second shutdown disconnects in end().
+      Bluefruit.Scanner.stop();
+      if (!Bluefruit.Connection(service_.connHandle())) {
+        blue_blinker_.blink(Blinker::Signal::NONE);
+      }
+    }
+  }
 
   uint32_t now_ms = millis();
   BLEConnection *conn = Bluefruit.Connection(service_.connHandle());
@@ -107,6 +123,9 @@ void BleThermometer::update() {
 }
 
 void BleThermometer::scanCallback(ble_gap_evt_adv_report_t *report) {
+  if (!enabled_) {
+    return;
+  }
   std::unique_ptr<BLEScanner, void (*)(BLEScanner *)> resumer(
       &Bluefruit.Scanner, [](BLEScanner *scanner) { scanner->resume(); });
 
@@ -207,7 +226,12 @@ void BleThermometer::disconnectCallback(uint16_t conn_handle, uint8_t reason) {
   Log << "BleThermometer::disconnectCallback(" << conn_handle << ", " << reason
       << ")\n";
 
-  blue_blinker_.blink(Blinker::Signal::REPEAT);
+  if (enabled_) {
+    Bluefruit.Scanner.start(0);
+    blue_blinker_.blink(Blinker::Signal::REPEAT);
+  } else {
+    blue_blinker_.blink(Blinker::Signal::NONE);
+  }
 }
 
 void BleThermometer::notifyCallback(uint8_t *data, uint16_t len) {

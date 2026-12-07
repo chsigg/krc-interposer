@@ -18,7 +18,7 @@ public:
 
   void begin();
   void end();
-  void update();
+  void update(bool enabled);
 
 private:
   void scanCallback(ble_gap_evt_adv_report_t *report);
@@ -42,4 +42,5 @@ private:
 
   uint32_t last_data_ms_ = std::numeric_limits<int32_t>::max();
   uint32_t last_rssi_read_ms_ = std::numeric_limits<int32_t>::max();
+  bool enabled_ = false;
 };

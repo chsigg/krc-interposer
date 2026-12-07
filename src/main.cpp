@@ -117,7 +117,7 @@ void loop() {
   }
 
   uart.update();
-  thermometer.update();
+  thermometer.update(!dial.isOff());
   supervisor.update();
   red_led.set(thermal_controller.getPower());
   telemetry.update();
