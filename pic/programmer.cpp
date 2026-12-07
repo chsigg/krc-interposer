@@ -5,7 +5,7 @@
 
 // Hardware Definitions
 const int PIN_MCLR = D10;
-const int PIN_ICSPDAT = D0;
+const int PIN_ICSPDAT = D9;
 const int PIN_ICSPCLK = D1;
 
 // Microchip ICSP Timing Specs (PIC16F17114)
@@ -14,6 +14,7 @@ const uint32_t T_DLY_US = 100;
 const uint32_t T_ERAB_MS = 15;
 const uint32_t T_PINT_MS = 10;
 const uint32_t T_CLOCK_US = 5;
+const uint32_t T_HOLD_US = 1;
 
 // --- Low-Level Bit-Bang Helpers ---
 
@@ -36,6 +37,7 @@ void bitBangWrite(uint32_t data, int num_bits) {
         digitalWrite(PIN_ICSPCLK, HIGH);
         tickDelay();
         digitalWrite(PIN_ICSPCLK, LOW);
+        delayMicroseconds(T_HOLD_US); // Hold data across ISO7021 clock delay
     }
 
     // Ensure line returns to safe state
@@ -126,6 +128,9 @@ bool enterLvp() {
 
 void exitLvp() {
     digitalWrite(PIN_MCLR, HIGH);
+    delayMicroseconds(T_DLY_US);
+    pinMode(PIN_ICSPDAT, INPUT);
+    pinMode(PIN_MCLR, INPUT);
 }
 
 void bulkErase() {
