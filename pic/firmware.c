@@ -50,6 +50,8 @@ static uint8_t rx_byte =
     PASSTHROUGH_BYTE;           // Latest valid command byte from Master
 static uint8_t current_adc = 0; // Most recent processed analog sample
 static uint8_t sw_watchdog = 0; // Interval tracker since last Master packet
+static bool error_latched = false;
+static bool por_hold = false;
 
 uint8_t calculate_parity(uint8_t val) {
   val ^= val >> 4;
@@ -72,6 +74,14 @@ bool check_uart_polled(void) {
   if (err_frame || p_rx != calculate_parity(temp_byte)) {
     return false;
   }
+  if (por_hold || error_latched) {
+    return true;
+  }
+  if (temp_byte == PASSTHROUGH_BYTE && rx_byte != PASSTHROUGH_BYTE &&
+      current_adc >= OFF_THRESHOLD) {
+    error_latched = true;
+    return true;
+  }
   rx_byte = temp_byte;
   sw_watchdog = 0;
   return true;
@@ -92,6 +102,12 @@ void update_actuator(uint8_t output_val) {
 }
 
 uint8_t get_target_val(void) {
+  if (por_hold) {
+    return 0;
+  }
+  if (error_latched) {
+    return OFF_THRESHOLD;
+  }
   if (rx_byte == PASSTHROUGH_BYTE) {
     return current_adc;
   }
@@ -183,6 +199,14 @@ int main(void) {
   CLRWDT();
   init_hardware();
 
+  // Hold the output off after a power-on reset until the dial is seen at Off.
+  // nPOR stays cleared until then, so a WDT or BOR reset during the hold
+  // (e.g. while the hob's supply is still ramping) keeps holding.
+  if (!PCON0bits.nPOR) {
+    por_hold = true;
+  }
+  PCON0bits.nBOR = 1;
+
   uint8_t output_val = 0;
   uint8_t adc_counter = 0;
 
@@ -202,6 +226,16 @@ int main(void) {
     // Switch to passthrough if knob is in Off position.
     if (current_adc < OFF_THRESHOLD) {
       rx_byte = PASSTHROUGH_BYTE;
+      error_latched = false;
+      if (por_hold) {
+        por_hold = false;
+        PCON0bits.nPOR = 1;
+      }
+    }
+
+    if (sw_watchdog >= SOFTWARE_WDT_MAX_TICKS &&
+        rx_byte != PASSTHROUGH_BYTE) {
+      error_latched = true;
     }
 
     // 3. Process dial / override logic
@@ -218,7 +252,7 @@ int main(void) {
     update_actuator(output_val);
 
     // 5. Send telemetry if requested or boil trigger engaged
-    if (msg_arrived || current_adc > WAKEUP_THRESHOLD) {
+    if (msg_arrived || (!por_hold && current_adc > WAKEUP_THRESHOLD)) {
       send_telemetry();
     }
 
