@@ -10,33 +10,37 @@ Always refer to these guidelines when making modifications or suggesting changes
 - **Honest Uncertainty:** When explaining technical behavior or causes that you are unsure about, do NOT use authoritative adverbs that imply statistical certainty (e.g., "often", "usually", "many"). Instead, use probabilistic language that honestly communicates your uncertainty (e.g., "probably", "might", "it is possible that"). Never guess authoritatively.
 
 ## Project Overview
-The KRC Interposer is a smart hardware device that sits between an induction stove and its physical control dial. It upgrades the standard dial into a closed-loop PID temperature controller by connecting to Kuhn Rikon Comfort (KRC) smart cookware (Hotpan, Duromatic) via BLE.
+The KRC Interposer is a smart hardware device that sits between a Miele induction stove and its physical control dial. It upgrades the standard dial into a closed-loop controller by connecting to Kuhn Rikon Comfort (KRC) smart cookware (Hotpan, Duromatic) via BLE.
 
 ## Hardware Platform
-- **Microcontroller:** Seeed Studio XIAO nRF52840.
-- **Power State:** The device is designed to be zero-power by default. The XIAO remains in deep sleep until the user triggers the stove's "Boil Mode" (dial turned physically below 0). The companion PIC microcontroller detects this condition via its ADC and begins sending UART telemetry, which wakes the XIAO via a UART RX start bit interrupt.
-- **Bypass Switch:** An internal state dictates who controls the stove, which is handled via passthrough control.
-  - Passthrough Enabled: The physical dial is effectively connected directly to the stove (Pass-through mode). This is maintained during the `SCANNING` phase so the user can use the stove normally if a lid is not immediately found.
-  - Passthrough Disabled: The XIAO's filtered PWM output via `StoveController` controls the stove (Active smart mode).
+- **Two-Board Isolated Architecture:** Built as a two-board breakaway panel (`kicad/interposer.kicad_pcb`) connected by a USB-C cable (`J3 ↔ J4`) carrying custom `3.3 V` logic signals (never connect `J3`/`J4` to a USB host).
+  - **Stove Board (`PIC16F17114` + `ISO7021DR`):** Powered from the stove's current-limited `5 V` dial reference rail (`J1`). Always active at `31 kHz` (`LFINTOSC`) with unused peripherals disabled via `PMD0`–`PMD4`.
+    - **Pulsed Dial Sampling:** Excites the `10 kΩ` dial potentiometer (`J2`) via `RA5` (`DIAL_EXC`) through `R3` (`220 Ω`, `C3` = `10 nF`, wiper `RA4` with `270 kΩ` pull-down `R4`) only during ~1.2 ms ADC conversions, keeping total stove-side draw around `~100 µA` at Off and `~325 µA` peak (below the `500 µA` passive load of the stock pot).
+    - **Analog Output & Slewing:** Drives `STOVE_SIG` (`J1` Pad 2) from the internal 8-bit buffered DAC (`DAC1OUT1` on `RA0`), tri-stating `OE0` when output is `< OFF_THRESHOLD` (`5`) and slewing transitions at `±3` LSB per loop.
+    - **Safety Interlocks:** Commands are `0x00` for passthrough or `1..255` for override (clamped `≥ MIN_OVERRIDE_VAL = 25`). A `2 s` (`200`-tick) UART software watchdog (`sw_watchdog`) and unexpected mid-cook passthrough detection latch `error_latched` (`OFF_THRESHOLD` output) until the dial visits Off (`adc < 5`). Cold power-on resets engage `por_hold` (`0 V` output) until the dial visits Off once.
+  - **XIAO Board (`Seeed Studio XIAO nRF52840` + Piezo Buzzer):** Powered independently from `5 V` USB on the XIAO's own USB-C port. Drives differential PWM chimes across `A2`/`A3` (`220 Ω` series `R1` + `12 × 12 mm` buzzer `B1`).
+  - **Isolated Link & LVP (`ISO7021DR`):** Two unidirectional channels carry `7750`-baud `8E1` UART (`NRF_UARTE0` on `D0` RX / `D1` TX ↔ `RA2` TX / `RA1` RX). For bench PIC programming, `J3` `SBU1/SBU2` carries `MCLR` (`D10`) and `J1` Pad 2 carries `ICSPDAT` (`D9`).
+- **Wake & Sleep:** The XIAO enters `System OFF` (`sd_power_system_off`) with `NRF_GPIO_PIN_SENSE_LOW` armed on UART RX (`D0`). When the physical dial enters Boil (`adc > WAKEUP_THRESHOLD = 222`, not in `por_hold`), the PIC transmits telemetry, whose falling start bit wakes the XIAO.
 
 ## Core Architecture & Components
-The firmware employs strict separation of concerns to allow native testing on host machines. Hardware interactions are abstracted behind interfaces (e.g., `DialSensor`, `StoveActuator`).
+The firmware enforces strict separation of concerns to allow native testing on host machines. Hardware interactions are abstracted behind interfaces (`DialSensor`, `StoveActuator`, `Buzzer`, `Led`, `Logger`).
 
-- **`StoveSupervisor`:** The central state machine. Manages transitions (`SCANNING`, `CONNECTED`, `ACTIVE`, `DISCONNECTED`), controls the passthrough via the `StoveController`, manages the 5-second shutdown timer, handles user feedback (`Beeper`), and triggers automatic hardware boost modes.
-- **`ThermalController`:** Implements the closed-loop PID control. Handles edge cases like detecting when the pan lid is opened (by looking for a sudden negative temperature slope) and freezing power output to prevent overshoot.
-- **`StoveController`:** Translates abstract throttle requests (0.0 - 1.0 position, discrete boost levels) into timed PWM signals via the `StoveActuator` interface, and handles slewing and high-level control.
-- **`StoveActuator`:** Interface for low-level hardware translation of PWM output and passthrough control to the physical pins.
-- **`TrendAnalyzer`:** A statistical buffer for BLE temperature readings. Calculates moving averages, the current rate of change (slope), and predicts future temperatures to compensate for system thermal lag.
-- **`BleThermometer` (Central):** Scans for and connects to specific KRC BLE names ("DUROMATIC", "HOTPAN", "FAKEPOT") to read temperatures.
-- **`BleTelemetry` (Peripheral):** Broadcasts current state data to the optional companion app.
+- **`pic/firmware.c` & `pic/programmer.cpp`:** Companion `PIC16F17114` firmware (`XC8`, `firmware_data.h` generated via `hex_to_header.py`) and integrated XIAO LVP programmer (`env:pic`).
+- **`StoveSupervisor`:** Manages high-level states (`SCANNING`, `CONNECTED`, `ACTIVE`, `DISCONNECTED`), maps dial positions (`0.0–1.0` → `30°C–120°C`), keeps the last target across brief slips through Off, applies `20°C`/`10°C` boost hysteresis, and triggers `Beeper` signals. The 5-second Off shutdown timer is handled in `src/main.cpp`.
+- **`ThermalController`:** Computes power from proportional error against lookahead temperature (`system_lag_ms = 30 s` via `TrendAnalyzer`) plus ambient heat-loss feed-forward compensation (`ambient_temp = 20°C`).
+- **`StoveController`:** Translates logical `StoveThrottle` requests (`0.0–1.0` position, discrete boost count) into normalized `0.0–1.0` commands on `StoveActuator` (`0.0` releases to PIC passthrough), generating timed above-`max` boost pulses and a `300 ms` de-boost dip.
+- **`StoveDial` & `ArduinoUart`:** `ArduinoUart` implements both `DialSensor` and `StoveActuator` over `7750`-baud `8E1` UART (`NRF_UARTE0` `kBaud7750`); `StoveDial` maps raw `0.0–1.0` readings into `isOff()`, `getPosition()`, and `isBoil()`.
+- **`TrendAnalyzer`:** Thread-safe 15-reading linear regression buffer using running-maximum monotonic filtering (`max_y`) to ignore transient negative temperature dips (such as briefly lifting a lid) while forecasting temperature across `system_lag_ms`.
+- **`BleThermometer` (Central):** Scans for and connects to KRC BLE peripherals (`"DUROMATIC"`, `"HOTPAN"`, `"FAKEPOT"`), pausing scans while the dial is Off while retaining any live connection until shutdown.
+- **`BleTelemetry` (Peripheral):** Broadcasts live thermal state and `BufferedLogger` logs to the companion app.
 
 ## State Machine Workflow
-1. **Sleep:** XIAO is powered off.
-2. **Wake:** UART RX activity from the PIC microcontroller wakes the device.
-3. **`SCANNING`:** Searching for BLE lid. Passthrough is enabled (stove functions normally).
-4. **`CONNECTED`:** Lid found. Passthrough is disabled (XIAO takes control). Beeps to accept. Target temperature is set via the 0-9 dial scale (mapped to 30°C - 120°C). The device slews the throttle from 1.0 to minimum over 1 second before activating.
-5. **`ACTIVE`:** Normal PID regulation. Engages boost if temperature is > 20°C away from target, disengages when < 10°C away (hysteresis). If dial is turned to 0, a 5-second timeout starts. If 5s elapses, the device powers off entirely.
-6. **`DISCONNECTED`:** Lid signal lost for > 30s. Power drops to zero, beeps error. Recovers to `ACTIVE` if signal returns.
+1. **Sleep:** XIAO is in `System OFF`; PIC monitors the physical dial and mirrors it to `STOVE_SIG`.
+2. **Wake:** Dial turns below `0` into **Boil** (`ADC > 222`); PIC UART TX falling start bit wakes the XIAO.
+3. **`SCANNING`:** Searches for a KRC lid while `StoveController::release()` commands `0x00` passthrough (stove continues following the physical knob).
+4. **`CONNECTED`:** Lid found with dial above Off; plays confirmation chime, sets target temperature (`30°C–120°C`), and ramps throttle from `1.0` down to minimum over `1 s` before switching to `ACTIVE`.
+5. **`ACTIVE`:** Runs `ThermalController` PID loop; engages hardware boost pulses when `>= 20°C` below target and disengages when `< 10°C` away. Holding the dial at Off for `5 s` chimes, sends `0x00` passthrough, and enters `System OFF`.
+6. **`DISCONNECTED`:** Triggered immediately if BLE connection drops; plays warning chime and clamps throttle to safe minimum (`throttle_config_.min`), recovering to `ACTIVE` if signal returns.
 
 ## Coding Style & Conventions
 - **Language:** C++17.
