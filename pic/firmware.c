@@ -48,7 +48,6 @@
 // Persistent System State
 static uint8_t rx_byte =
     PASSTHROUGH_BYTE;           // Latest valid command byte from Master
-static uint8_t current_adc = 0; // Most recent processed analog sample
 static uint8_t sw_watchdog = 0; // Interval tracker since last Master packet
 static bool error_latched = false;
 static bool por_hold = false;
@@ -60,7 +59,7 @@ uint8_t calculate_parity(uint8_t val) {
   return val & 1;
 }
 
-bool check_uart_polled(void) {
+bool check_uart_polled(uint8_t adc) {
   if (RC1STAbits.OERR) {
     RC1STAbits.CREN = 0;
     RC1STAbits.CREN = 1;
@@ -78,7 +77,7 @@ bool check_uart_polled(void) {
     return true;
   }
   if (temp_byte == PASSTHROUGH_BYTE && rx_byte != PASSTHROUGH_BYTE &&
-      current_adc >= OFF_THRESHOLD) {
+      adc >= OFF_THRESHOLD) {
     error_latched = true;
     return true;
   }
@@ -87,11 +86,11 @@ bool check_uart_polled(void) {
   return true;
 }
 
-void send_telemetry(void) {
+void send_telemetry(uint8_t adc) {
   while (!PIR4bits.TX1IF)
     ;
-  TX1STAbits.TX9D = calculate_parity(current_adc);
-  TX1REG = current_adc;
+  TX1STAbits.TX9D = calculate_parity(adc);
+  TX1REG = adc;
 }
 
 void update_actuator(uint8_t output_val) {
@@ -101,7 +100,7 @@ void update_actuator(uint8_t output_val) {
   DAC1CONbits.REFRNG = output_val >= 128;
 }
 
-uint8_t get_target_val(void) {
+uint8_t get_target_val(uint8_t adc) {
   if (por_hold) {
     return 0;
   }
@@ -109,7 +108,7 @@ uint8_t get_target_val(void) {
     return OFF_THRESHOLD;
   }
   if (rx_byte == PASSTHROUGH_BYTE) {
-    return current_adc;
+    return adc;
   }
   if (sw_watchdog >= SOFTWARE_WDT_MAX_TICKS) {
     return OFF_THRESHOLD;
@@ -133,7 +132,7 @@ void init_hardware(void) {
   RA0PPS = 0x00;
 
   // 2. Peripheral Engine Enables
-  ADCON0bits = (ADCON0bits_t){.CS = 1, .FM = 0b01}; // Sets ON=0
+  ADCON0bits = (ADCON0bits_t){.CS = 1, .FM = 0b00}; // Left-justified, ON=0
   ADPCHbits = (ADPCHbits_t){.PCH2 = 1};             // Channel Select RA4
   DAC1CONbits = (DAC1CONbits_t){.EN = 1, .PSS = 0b00};
 
@@ -181,18 +180,12 @@ void init_hardware(void) {
 uint8_t read_adc(void) {
   ADCON0bits.ON = 1;
   TRISAbits.TRISA5 = 0;
-  __delay_us(50); // Settle rails
-
   ADCON0bits.GO = 1;
-  volatile uint16_t adc_timeout = 1000;
-  while (ADCON0bits.GO && --adc_timeout > 0)
+  while (ADCON0bits.GO)
     ;
-
-  uint8_t res = (adc_timeout > 0) ? (uint8_t)(ADRES >> 4) : 0;
-
   TRISAbits.TRISA5 = 1;
-  ADCON0bits.ON = 0; // Return to zero-draw state
-  return res;
+  ADCON0bits.ON = 0;
+  return ADRESH;
 }
 
 int main(void) {
@@ -208,23 +201,18 @@ int main(void) {
   PCON0bits.nBOR = 1;
 
   uint8_t output_val = 0;
-  uint8_t adc_counter = 0;
 
   while (1) {
     CLRWDT();
 
-    // 1. Read ADC every 10th iteration.
-    if (adc_counter == 0) {
-      adc_counter = 10;
-      current_adc = read_adc();
-    }
-    --adc_counter;
+    // 1. Read physical dial position
+    uint8_t adc = read_adc();
 
     // 2. Check UART for master commands
-    bool msg_arrived = check_uart_polled();
+    bool msg_arrived = check_uart_polled(adc);
 
     // Switch to passthrough if knob is in Off position.
-    if (current_adc < OFF_THRESHOLD) {
+    if (adc < OFF_THRESHOLD) {
       rx_byte = PASSTHROUGH_BYTE;
       error_latched = false;
       if (por_hold) {
@@ -239,7 +227,7 @@ int main(void) {
     }
 
     // 3. Process dial / override logic
-    uint8_t target_val = get_target_val();
+    uint8_t target_val = get_target_val(adc);
 
     if (target_val > output_val) {
       output_val += MIN(target_val - output_val, 3);
@@ -252,8 +240,8 @@ int main(void) {
     update_actuator(output_val);
 
     // 5. Send telemetry if requested or boil trigger engaged
-    if (msg_arrived || (!por_hold && current_adc > WAKEUP_THRESHOLD)) {
-      send_telemetry();
+    if (msg_arrived || (!por_hold && adc > WAKEUP_THRESHOLD)) {
+      send_telemetry(adc);
     }
 
     if (sw_watchdog < SOFTWARE_WDT_MAX_TICKS) {
